@@ -42,6 +42,7 @@ public class AppV1Config extends ResourceConfig {
         register(TextResource.class);
         register(MacrosResource.class);
         register(SettingsResource.class);
+        register(com.willwinder.universalgcodesender.pendantui.v1.resources.CncToolsProbeResource.class);
         register(FilesResource.class);
         register(MultiPartFeature.class);
         register(StaticResource.class);
