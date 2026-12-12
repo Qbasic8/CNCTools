@@ -27,6 +27,8 @@ public final class CncToolsProbeBridge {
     public interface Provider {
         Snapshot read();
         void setZOffset(double value);
+        java.util.Map<String, Object> readSettings();
+        void updateSettings(java.util.Map<String, Object> values);
     }
 
     public record Snapshot(String units, double zOffset) { }
