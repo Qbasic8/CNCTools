@@ -37,7 +37,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.logging.Logger;
 
-@Path("/cnctools/probe/z-offset")
+@Path("/cnctools/probe")
 @Produces(MediaType.APPLICATION_JSON)
 public class CncToolsProbeResource {
     private static final Logger LOG = Logger.getLogger(CncToolsProbeResource.class.getName());
@@ -47,6 +47,7 @@ public class CncToolsProbeResource {
     public record Update(String units, Double zOffset) { }
 
     @GET
+    @Path("/z-offset")
     public Response read(@HeaderParam("X-CNCTools-Token") String token) throws Exception {
         if (!authorized(token)) return error(403, "Local authenticated requests only");
         return onEdt(() -> {
@@ -57,6 +58,7 @@ public class CncToolsProbeResource {
     }
 
     @PUT
+    @Path("/z-offset")
     @Consumes(MediaType.APPLICATION_JSON)
     public Response write(@HeaderParam("X-CNCTools-Token") String token, Update update) throws Exception {
         if (!authorized(token)) return error(403, "Local authenticated requests only");
@@ -84,6 +86,107 @@ public class CncToolsProbeResource {
             LOG.info(() -> "CNCTools Z probe offset: " + before.zOffset() + " -> " + after.zOffset() + " " + after.units());
             return Response.ok(Map.of("units", after.units(), "zOffset", after.zOffset(),
                     "previousZOffset", before.zOffset(), "verified", true)).build();
+        });
+    }
+
+    @GET
+    @Path("/capabilities")
+    public Response capabilities(@HeaderParam("X-CNCTools-Token") String token) {
+        if (!authorized(token)) return error(403, "Local authenticated requests only");
+        return Response.ok(Map.of("version", "0.2.0", "writeRequiresDisconnected", true,
+                "supportedUnits", java.util.List.of("MM", "INCH"),
+                "settingsEndpoint", "/api/v1/cnctools/probe/settings",
+                "legacyZOffsetEndpoint", true, "machineMotion", false)).build();
+    }
+
+    @GET
+    @Path("/settings")
+    public Response readSettings(@HeaderParam("X-CNCTools-Token") String token) throws Exception {
+        if (!authorized(token)) return error(403, "Local authenticated requests only");
+        return onEdt(() -> {
+            var provider = CncToolsProbeBridge.getProvider();
+            if (provider == null) return error(503, "Probe module not registered");
+            return Response.ok(provider.readSettings()).build();
+        });
+    }
+
+    @PUT
+    @Path("/settings")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response writeSettings(@HeaderParam("X-CNCTools-Token") String token,
+                                  Map<String, Object> update) throws Exception {
+        if (!authorized(token)) return error(403, "Local authenticated requests only");
+        if (update == null || update.size() < 2 || !(update.get("units") instanceof String units)
+                || !(units.equals("MM") || units.equals("INCH"))) {
+            return error(400, "Supply units MM or INCH and at least one setting");
+        }
+        return onEdt(() -> {
+            var provider = CncToolsProbeBridge.getProvider();
+            if (provider == null) return error(503, "Probe module not registered");
+            if (backend.isConnected() || backend.getControllerState() != ControllerState.DISCONNECTED) {
+                return error(409, "Disconnect the CNC before changing probe settings in this build");
+            }
+            var before = provider.readSettings();
+            if (!units.equals(before.get("units")) || !units.equals(backend.getSettings().getPreferredUnits().name())) {
+                return error(409, "Units must match both UGS and the probe panel");
+            }
+            var changes = new java.util.LinkedHashMap<String, Object>();
+            for (var entry : update.entrySet()) {
+                String key = entry.getKey();
+                Object value = entry.getValue();
+                if (key.equals("units")) continue;
+                if (!before.containsKey(key)) return error(400, "Unknown setting: " + key);
+                if (before.get(key) instanceof Number) {
+                    if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+                        return error(400, "Expected finite number: " + key);
+                    }
+                    double n = number.doubleValue();
+                    double min = switch (key) {
+                        case "settingsProbeDiameter", "settingsDelayAfterRetract" -> 0.0;
+                        case "settingsFastFindRate", "settingsSlowMeasureRate" -> 0.1;
+                        case "settingsRetractAmount" -> 0.01;
+                        case "hcDiameter" -> Double.MIN_VALUE;
+                        default -> -Double.MAX_VALUE;
+                    };
+                    if (n < min || (key.endsWith("Distance") && n == 0.0)) {
+                        return error(400, "Invalid value: " + key);
+                    }
+                    changes.put(key, n);
+                } else if (key.equals("settingsWorkCoordinateSystem")) {
+                    if (!(value instanceof String s) || !s.matches("G5[4-9]")) {
+                        return error(400, "Probe work coordinate must be G54 through G59");
+                    }
+                    changes.put(key, value);
+                } else if (key.equals("settingsCompensateForSoftLimits")) {
+                    if (!(value instanceof Boolean)) return error(400, "Expected boolean: " + key);
+                    changes.put(key, value);
+                } else return error(400, "Unsupported setting: " + key);
+            }
+            var previous = new java.util.LinkedHashMap<String, Object>();
+            changes.keySet().forEach(key -> previous.put(key, before.get(key)));
+            try {
+                provider.updateSettings(changes);
+                var after = provider.readSettings();
+                if (!units.equals(after.get("units")) || !changes.entrySet().stream()
+                        .allMatch(e -> java.util.Objects.equals(e.getValue(), after.get(e.getKey())))) {
+                    throw new IllegalStateException("Readback mismatch");
+                }
+                LOG.info(() -> "CNCTools probe preferences updated: " + changes.keySet());
+                return Response.ok(Map.of("verified", true, "previous", previous, "settings", after)).build();
+            } catch (RuntimeException ex) {
+                LOG.warning("CNCTools settings update failed: " + ex);
+                try {
+                    provider.updateSettings(previous);
+                    var restored = provider.readSettings();
+                    boolean rollbackVerified = previous.entrySet().stream()
+                            .allMatch(e -> java.util.Objects.equals(e.getValue(), restored.get(e.getKey())));
+                    return Response.status(500).entity(Map.of("error", "Update failed; inspect settings before use",
+                            "rollbackVerified", rollbackVerified, "settings", restored)).build();
+                } catch (RuntimeException rollbackFailure) {
+                    LOG.warning("CNCTools rollback failed: " + rollbackFailure);
+                    return error(500, "Update and rollback failed; inspect all settings before use");
+                }
+            }
         });
     }
 
