@@ -1,0 +1,40 @@
+
+name: CNCTools Windows Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    name: Build Windows x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Java and Maven
+        uses: ./.github/actions/setup-java-maven
+
+      - name: Build and test
+        run: ./mvnw clean install
+
+      - name: Package Windows x64
+        run: |
+          ./mvnw package \
+            -pl ugs-platform/application \
+            -P create-win64-package \
+            -DskipTests=true
+
+      - name: Upload Windows application
+        uses: actions/upload-artifact@v4
+        with:
+          name: CNCTools-Windows-x64
+          path: ugs-platform/application/target/win64-ugs-platform-app-*.zip
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
