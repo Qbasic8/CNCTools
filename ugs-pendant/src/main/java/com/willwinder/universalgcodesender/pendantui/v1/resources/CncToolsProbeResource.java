@@ -20,6 +20,7 @@ package com.willwinder.universalgcodesender.pendantui.v1.resources;
 
 import com.willwinder.universalgcodesender.listeners.ControllerState;
 import com.willwinder.universalgcodesender.model.BackendAPI;
+import com.willwinder.universalgcodesender.model.CommunicatorState;
 import com.willwinder.universalgcodesender.services.CncToolsProbeBridge;
 import jakarta.inject.Inject;
 import jakarta.servlet.http.HttpServletRequest;
@@ -69,15 +70,15 @@ public class CncToolsProbeResource {
         return onEdt(() -> {
             var provider = CncToolsProbeBridge.getProvider();
             if (provider == null) return error(503, "Probe module not registered");
-            // First milestone: do not allow writes with a connected controller.
-            if (backend.isConnected() || backend.getControllerState() != ControllerState.DISCONNECTED) {
-                return error(409, "Disconnect the CNC before changing probe settings in this build");
-            }
+            var readiness = readiness();
+            if (!Boolean.TRUE.equals(readiness.get("ready"))) return blocked(readiness);
             var before = provider.read();
             if (!update.units().equals(before.units())
                     || !update.units().equals(backend.getSettings().getPreferredUnits().name())) {
                 return error(409, "Units must match both UGS and the probe panel; open the probe panel first");
             }
+            readiness = readiness();
+            if (!Boolean.TRUE.equals(readiness.get("ready"))) return blocked(readiness);
             provider.setZOffset(update.zOffset());
             var after = provider.read();
             if (!before.units().equals(after.units()) || Double.compare(after.zOffset(), update.zOffset()) != 0) {
@@ -93,7 +94,8 @@ public class CncToolsProbeResource {
     @Path("/capabilities")
     public Response capabilities(@HeaderParam("X-CNCTools-Token") String token) {
         if (!authorized(token)) return error(403, "Local authenticated requests only");
-        return Response.ok(Map.of("version", "0.2.0", "writeRequiresDisconnected", true,
+        return Response.ok(Map.of("version", "0.3.0", "writeRequiresDisconnected", false,
+                "readinessEndpoint", "/api/v1/cnctools/probe/readiness",
                 "supportedUnits", java.util.List.of("MM", "INCH"),
                 "settingsEndpoint", "/api/v1/cnctools/probe/settings",
                 "legacyZOffsetEndpoint", true, "machineMotion", false)).build();
@@ -123,9 +125,8 @@ public class CncToolsProbeResource {
         return onEdt(() -> {
             var provider = CncToolsProbeBridge.getProvider();
             if (provider == null) return error(503, "Probe module not registered");
-            if (backend.isConnected() || backend.getControllerState() != ControllerState.DISCONNECTED) {
-                return error(409, "Disconnect the CNC before changing probe settings in this build");
-            }
+            var readiness = readiness();
+            if (!Boolean.TRUE.equals(readiness.get("ready"))) return blocked(readiness);
             var before = provider.readSettings();
             if (!units.equals(before.get("units")) || !units.equals(backend.getSettings().getPreferredUnits().name())) {
                 return error(409, "Units must match both UGS and the probe panel");
@@ -164,6 +165,8 @@ public class CncToolsProbeResource {
             }
             var previous = new java.util.LinkedHashMap<String, Object>();
             changes.keySet().forEach(key -> previous.put(key, before.get(key)));
+            readiness = readiness();
+            if (!Boolean.TRUE.equals(readiness.get("ready"))) return blocked(readiness);
             try {
                 provider.updateSettings(changes);
                 var after = provider.readSettings();
@@ -171,7 +174,7 @@ public class CncToolsProbeResource {
                         .allMatch(e -> java.util.Objects.equals(e.getValue(), after.get(e.getKey())))) {
                     throw new IllegalStateException("Readback mismatch");
                 }
-                LOG.info(() -> "CNCTools probe preferences updated: " + changes.keySet());
+                LOG.info(() -> "CNCTools probe preferences updated: previous=" + previous + ", requested=" + changes + ", units=" + units);
                 return Response.ok(Map.of("verified", true, "previous", previous, "settings", after)).build();
             } catch (RuntimeException ex) {
                 LOG.warning("CNCTools settings update failed: " + ex);
@@ -188,6 +191,75 @@ public class CncToolsProbeResource {
                 }
             }
         });
+    }
+
+    @GET
+    @Path("/readiness")
+    public Response readReadiness(@HeaderParam("X-CNCTools-Token") String token) throws Exception {
+        if (!authorized(token)) return error(403, "Local authenticated requests only");
+        return onEdt(() -> Response.ok(readiness()).build());
+    }
+
+    /** Snapshot of observed state, not an exclusive machine reservation. Never sends G-code. */
+    private Map<String, Object> readiness() {
+        var result = new java.util.LinkedHashMap<String, Object>();
+        var reasons = new java.util.ArrayList<String>();
+        try {
+            var provider = CncToolsProbeBridge.getProvider();
+            if (provider == null) reasons.add("PROBE_MODULE_UNAVAILABLE");
+            else {
+                boolean probing = provider.probeCycleActive();
+                result.put("probeCycleActive", probing);
+                if (probing) reasons.add("PROBE_CYCLE_ACTIVE");
+                boolean unitsMatch = provider.read().units().equals(backend.getSettings().getPreferredUnits().name());
+                result.put("unitsMatch", unitsMatch);
+                if (!unitsMatch) reasons.add("UNITS_MISMATCH");
+            }
+            boolean connected = backend.isConnected();
+            var state = backend.getControllerState();
+            var commState = backend.getControlState();
+            result.put("connected", connected);
+            result.put("controllerState", state.name());
+            result.put("communicatorState", commState.name());
+            boolean streaming = backend.isSendingFile();
+            boolean paused = backend.isPaused();
+            result.put("streaming", streaming);
+            result.put("paused", paused);
+            if (streaming) reasons.add("STREAM_ACTIVE");
+            if (paused) reasons.add("CONTROLLER_PAUSED");
+            var interceptor = backend.getInterceptorService();
+            if (interceptor == null || interceptor.isActive()) reasons.add("INTERCEPTOR_ACTIVE_OR_UNAVAILABLE");
+            if (connected) {
+                if (state != ControllerState.IDLE) reasons.add("CONTROLLER_NOT_IDLE");
+                if (commState != CommunicatorState.COMM_IDLE) reasons.add("COMMUNICATOR_NOT_IDLE");
+                var controller = backend.getController();
+                if (controller == null || controller.getCommunicator() == null) {
+                    reasons.add("CONTROLLER_UNAVAILABLE");
+                } else {
+                    var comm = controller.getCommunicator();
+                    boolean pending = comm.areActiveCommands() || comm.hasCommandsAwaitingResponse()
+                            || controller.getActiveCommand().isPresent();
+                    result.put("pendingCommands", pending);
+                    if (pending) reasons.add("PENDING_COMMANDS");
+                    if (comm.isPaused() || Boolean.TRUE.equals(controller.isPaused())) reasons.add("COMMUNICATOR_PAUSED");
+                    if (!Boolean.TRUE.equals(controller.isIdle())) reasons.add("CONTROLLER_INTERNAL_BUSY");
+                }
+            } else if (state != ControllerState.DISCONNECTED || commState != CommunicatorState.COMM_DISCONNECTED) {
+                reasons.add("CONNECTION_TRANSITION");
+            }
+            if (connected != backend.isConnected() || state != backend.getControllerState()
+                    || commState != backend.getControlState()) reasons.add("STATE_CHANGED");
+        } catch (Exception ex) {
+            LOG.warning("CNCTools readiness check failed: " + ex);
+            reasons.add("STATE_UNAVAILABLE");
+        }
+        result.put("ready", reasons.isEmpty());
+        result.put("reasons", reasons);
+        return result;
+    }
+
+    private static Response blocked(Map<String, Object> readiness) {
+        return Response.status(409).entity(Map.of("error", "Probe settings write blocked", "readiness", readiness)).build();
     }
 
     private boolean authorized(String token) {
