@@ -36,6 +36,13 @@ public final class CncToolsProbeProvider implements Runnable, CncToolsProbeBridg
     }
 
     @Override
+    public boolean probeCycleActive() {
+        var service = org.openide.util.Lookup.getDefault().lookup(ProbeService.class);
+        if (service == null) throw new IllegalStateException("Probe service unavailable");
+        return service.probeCycleActive();
+    }
+
+    @Override
     public void setZOffset(double value) {
         ProbeSettings.setzOffset(value);
     }
