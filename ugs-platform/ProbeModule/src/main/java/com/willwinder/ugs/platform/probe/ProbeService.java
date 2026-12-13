@@ -55,7 +55,7 @@ public class ProbeService implements UGSEventListener {
 
     private final BackendAPI backend;
     private final List<Position> probePositions = new ArrayList<>();
-    private ProbeOperation currentOperation = ProbeOperation.NONE;
+    private volatile ProbeOperation currentOperation = ProbeOperation.NONE;
     private ProbeParameters params = null;
     private Continuation continuation = null;
 
