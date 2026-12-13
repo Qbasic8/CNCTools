@@ -26,6 +26,7 @@ public final class CncToolsProbeBridge {
 
     public interface Provider {
         Snapshot read();
+        boolean probeCycleActive();
         void setZOffset(double value);
         java.util.Map<String, Object> readSettings();
         void updateSettings(java.util.Map<String, Object> values);
