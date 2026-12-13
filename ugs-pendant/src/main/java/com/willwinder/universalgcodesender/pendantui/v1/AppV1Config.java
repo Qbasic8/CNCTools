@@ -1,3 +1,4 @@
+
 /*
     Copyright 2023 Will Winder
 
@@ -10,11 +11,11 @@
 
     UGS is distributed in the hope that it will be useful,
     but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
     GNU General Public License for more details.
 
     You should have received a copy of the GNU General Public License
-    along with UGS.  If not, see <http://www.gnu.org/licenses/>.
+    along with UGS. If not, see <http://www.gnu.org/licenses/>.
  */
 package com.willwinder.universalgcodesender.pendantui.v1;
 
@@ -29,20 +30,31 @@ import com.willwinder.universalgcodesender.pendantui.v1.resources.MacrosResource
 import com.willwinder.universalgcodesender.pendantui.v1.resources.SettingsResource;
 import com.willwinder.universalgcodesender.pendantui.v1.resources.StatusResource;
 import com.willwinder.universalgcodesender.pendantui.v1.resources.TextResource;
+import com.willwinder.universalgcodesender.pendantui.v1.resources.CncToolsProbeResource;
+import com.willwinder.universalgcodesender.pendantui.v1.resources.CncToolsMachineResource;
+
 import com.willwinder.universalgcodesender.services.JogService;
+
 import org.glassfish.jersey.internal.inject.AbstractBinder;
 import org.glassfish.jersey.media.multipart.MultiPartFeature;
 import org.glassfish.jersey.server.ResourceConfig;
 
 public class AppV1Config extends ResourceConfig {
-    public AppV1Config(BackendAPI backendAPI, JogService jogService) {
+
+    public AppV1Config(
+            BackendAPI backendAPI,
+            JogService jogService) {
 
         register(StatusResource.class);
         register(MachineResource.class);
         register(TextResource.class);
         register(MacrosResource.class);
         register(SettingsResource.class);
-        register(com.willwinder.universalgcodesender.pendantui.v1.resources.CncToolsProbeResource.class);
+
+        // CNCTools custom API resources
+        register(CncToolsProbeResource.class);
+        register(CncToolsMachineResource.class);
+
         register(FilesResource.class);
         register(MultiPartFeature.class);
         register(StaticResource.class);
@@ -51,8 +63,10 @@ public class AppV1Config extends ResourceConfig {
         register(CustomOpenApiResource.class);
 
         register(new AbstractBinder() {
+
             @Override
             protected void configure() {
+
                 bind(backendAPI).to(BackendAPI.class);
                 bind(jogService).to(JogService.class);
             }
